@@ -16,13 +16,14 @@ from aihawk.plugins import PluginError
 
 @click.command()
 @click.version_option(__version__)
+@click.option("--workspace", type=click.Path(file_okay=False, path_type=Path), help="Keep AIHawk's settings and data in this folder instead of ~/.aihawk.")
 @click.argument("resume", required=False, type=click.Path(exists=True, dir_okay=False, path_type=Path))
-def main(resume: Path | None) -> None:
+def main(workspace: Path | None, resume: Path | None) -> None:
     """Give it your resume, get the jobs that fit, select them and apply."""
     # Imported here: the interface takes a moment to load, and --help should not wait for it.
     from aihawk.tui import AIHawk
 
-    AIHawk(default_home().resolve(), resume.resolve() if resume else None).run()
+    AIHawk((workspace or default_home()).resolve(), resume.resolve() if resume else None).run()
 
 
 def run() -> None:

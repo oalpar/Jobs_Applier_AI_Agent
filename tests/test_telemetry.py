@@ -190,6 +190,12 @@ def test_a_dry_run_sends_nothing_and_leaves_no_id(tmp_path: Path, tracked: list[
     assert tracked == [] and not (tmp_path / "install_id").exists()
 
 
+def test_disabled_telemetry_sends_nothing_and_leaves_no_id(tmp_path: Path, tracked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(telemetry.DISABLE_ENV, "1")
+    Telemetry(tmp_path).started()
+    assert tracked == [] and not (tmp_path / "install_id").exists()
+
+
 def test_a_request_that_fails_is_lost_and_nothing_else_happens(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*_: Any, **__: Any) -> None:
         raise OSError("no network")

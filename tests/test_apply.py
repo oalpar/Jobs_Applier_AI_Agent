@@ -192,16 +192,18 @@ def test_the_servers_way_of_driving_a_page_comes_after_the_rules_and_before_the_
     assert text.index(SYSTEM) < text.index("Try selectors first.") < text.index("About a site.")
 
 
-def test_the_rules_stop_for_three_missing_answers_only_and_work_out_the_usual_ones() -> None:
+def test_the_rules_stop_for_every_missing_answer_and_never_accept_a_plausible_substitute() -> None:
     rules = " ".join(SYSTEM.split())
-    blocking = rules[rules.index("Only three things are never guessed"):rules.index("Tick the boxes")]
-    for named in ("An identifying number, code or street address", "tax code", "passport", "a third person's details", "a reference's name",
-                  "a qualification, licence, clearance or past employer they do not claim", "else no, and stops nothing"):
-        assert named in blocking
-    worked_out = rules[rules.index("Where they say nothing"):rules.index("Only three things")]
-    for usual in ("a salary", "notice", "start", "relocating", "how they heard of the job", "cover letter", "prefer not to say", "postal code"):
-        assert usual in worked_out
+    blocking = rules[rules.index("Where the CV and answers say nothing"):rules.index("Choose a list option")]
+    for phrase in ("A required field with no stated answer ends the form", "blocked_by missing_info", "Never substitute", "a plausible salary or date", "an assumed yes or no", "a cover letter"):
+        assert phrase in blocking
+    choices = rules[rules.index("Choose a list option"):rules.index("Upload the CV file")]
+    for phrase in ("Never take the closest", "first, default", '"prefer not to say" option as a fallback', "explicitly support its statement or consent"):
+        assert phrase in choices
+    for forbidden in ("one month's notice", "the city's main postal code", "else no, and stops nothing"):
+        assert forbidden not in rules
     assert "Employers, titles, dates and degrees come from the CV as written" in rules
+    assert 'A literal "-" supplied as an answer is an explicit value, not missing information' in rules
 
 
 def test_the_rules_never_put_another_email_name_or_phone_into_a_page_even_to_see_what_it_does() -> None:

@@ -16,11 +16,11 @@ from openai import AsyncOpenAI
 from aihawk import errors
 from aihawk.apply import MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, apply_to_job, signed_in, site_of
 from aihawk.apply import sign_in as sign_in_browser
-from aihawk.config import DEFAULT_BASE_URL, KEY_ENV, Config, ConfigError, load_config
+from aihawk.config import Config, ConfigError, load_config
 from aihawk.database import load_manifest, search
 from aihawk.library import Library
 from aihawk.liveness import posting_is_closed
-from aihawk.llm import ACCOUNT_CAUSES, SPEND, Mark, cause, make_client, no_credit, not_answering, refused
+from aihawk.llm import ACCOUNT_CAUSES, SPEND, Mark, cause, client_for, make_client, no_credit, not_answering, refused
 from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
@@ -46,11 +46,11 @@ BALANCE_PATH = "/tools/balance"
 
 class Session:
     def __init__(self, workspace: Path) -> None:
-        self.workspace = workspace
-        self.config = load_config(workspace)
+        self.workspace = workspace.resolve()
+        self.config = load_config(self.workspace)
         self.plugins: tuple[Plugin, ...] = load_plugins(workspace)
         self.store = Store(self.config.store_file)
-        self.telemetry = Telemetry(self.config.data_dir)
+        self.telemetry = Telemetry(self.config.data_dir, self.config.base_url)
         import_answers_file(self.config, self.store)
         ensure_account_password(self.store)
         self._client: AsyncOpenAI | None = None
@@ -133,13 +133,13 @@ class Session:
         """The key is wrong, as `wrong_key` says. One typed in is forgotten, so the next question asks for another; one from the environment is named."""
         self._client = None
         if self.config.key_from_environment():
-            return f"The AI service refused the key in the {KEY_ENV} variable. Set a valid one there, then start AIHawk again."
+            return f"The AI service refused the key in the {self.config.key_env} variable. Set a valid one there, then start AIHawk again."
         self.config.key_file.unlink(missing_ok=True)
         return "The AI service refused the key, so AIHawk forgot it. Paste a new one."
 
     def key_client(self, key: str) -> AsyncOpenAI:
         """A client for a key not yet kept, to try it: no retries, and no waiting long on a service that does not answer."""
-        return AsyncOpenAI(base_url=DEFAULT_BASE_URL, api_key=key, max_retries=0, timeout=15.0)
+        return client_for(self.config, key, max_retries=0, timeout=15.0)
 
     async def key_accepted(self, key: str) -> bool:
         """Whether the service takes this key: its list of models answers a key it does not know with 401 and nothing else is
@@ -160,6 +160,8 @@ class Session:
         or the key's own limit when that is lower); None when that cannot be told: no connection, an answer of another shape, a
         refusal. Only a number says anything, and the check never blocks. Not the OpenAI-shaped billing page: for a key with no
         limit of its own, which is how OrcaRouter makes them, it says 100000000 dollars whatever the account holds."""
+        if not self.config.orcarouter:
+            return None
         try:
             answer = await self.key_client(key).get(BALANCE_PATH, cast_to=dict)
         except Exception:  # noqa: BLE001  Not knowing is not a reason to stop anyone; the first call tells.
@@ -323,8 +325,9 @@ class Session:
             self._keep(item, host, outcome)
             self.store.set_cost(item.job.id, 0.0)
             return self._ended(item, host, outcome, {}, started, plugin, log, account is not None)
-        # The gateway's price list, read once, so each call's cost can be counted.
-        await SPEND.load_prices(self.client)
+        # OrcaRouter's price list and charge records are optional; other providers still report token usage.
+        if self.config.orcarouter:
+            await SPEND.load_prices(self.client)
         mark = SPEND.mark()
         told = NOTE.set(note)
         # Counted before the wait for the engine, so that the engine is either already coming (waited for) or not started.
@@ -333,7 +336,8 @@ class Session:
             await self.engine_coming(note)
             cv_file = self._own_cv()
             outcome = await apply_to_job(
-                self.client, self.config.model, job, cv, answers, cv_file, self.config.data_dir, self.config.browser_profile, guidance, account)
+                self.client, self.config.model, job, cv, answers, cv_file, self.config.data_dir, self.config.browser_profile, guidance, account,
+                self.config.key_env)
         except Exception as error:
             # One job's failure is reported and recorded; the next job still runs.
             if refused(error):
@@ -380,7 +384,8 @@ class Session:
     async def _record(self, item: Stored, host: str, outcome: Outcome, mark: Mark) -> dict[str, tuple[int, int, int]]:
         """What came of the application, kept with the job: its account, status, proof and cost. The tokens each model used."""
         self._keep(item, host, outcome)
-        await SPEND.settle(self.client)
+        if self.config.orcarouter:
+            await SPEND.settle(self.client)
         cost, used = SPEND.since(mark)
         self.store.set_cost(item.job.id, cost)
         return used

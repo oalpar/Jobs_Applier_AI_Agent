@@ -22,22 +22,22 @@ AIHawk reads job pages written by strangers, fills their forms, and sends applic
 
 ## Where keys and sign-ins are kept
 
-- The OrcaRouter key comes from the `ORCAROUTER_API_KEY` environment variable, or from a file named `key` in the AIHawk folder.
+- The provider key comes from the configured `key_env` environment variable (`ORCAROUTER_API_KEY` by default, `KIMI_API_KEY` for Kimi Code), or from a file named `key` in the AIHawk folder. It is removed from the browser subprocess environment.
 - The AIHawk folder is `~/.aihawk`. It also holds the CV, the answers and the account password (sealed: encrypted in the `answers` table of `data/jobs.db` with a key in `data/secret.key`, so the two files together open it and either alone does not), the job data, what was sent (`applied.csv` and `data/proofs/`) and the browser profile (`browser-profile/`), which keeps the person's sign-ins.
 - Do not paste a key, a browser profile or a folder from the AIHawk folder into an issue or a pull request.
 
 ## Known and accepted
 
 - **Nothing checks what the model does in the browser.** It is told not to send and to stay on the form, and a click, Enter, a script or a visit elsewhere goes through. It can send a form before the person's yes or half filled, and a page that addresses it could try to steer it. Report a case where that happens.
-- **The model fills every required field.** It takes what the CV and the answers say and works out what they imply, and where they give nothing it writes to see the attached CV, picks the closest option or a plausible number, and ticks the boxes the form requires, statements included. These go out in the person's name, unread, after the one yes.
+- **Missing answers are blocked by instruction, not a field-level validator.** The model is told to fill required fields only from the CV and answers, leave optional unknowns empty, and report any required unknown answer or unmatched list choice as `missing_info`. It must not substitute plausible values, closest options or assumed consent. The model could still disobey, so inspect its field summary and proof.
 - **The mail plugins read the mailbox that the browser is signed into.** That is how a code or a link is taken from the mail. It is limited by the instructions in those plugins, not enforced by the browser or by the code.
 - **A captcha or a sign-in is not bypassed.** The model reports the form as blocked, and the person deals with it.
-- **The model is a third-party service.** Everything sent to it, including the CV and what the pages say, leaves the machine. The model's output is not trusted: the person selects, and the send is checked by AIHawk.
+- **The model is a third-party service.** Everything sent to it, including the CV and what the pages say, leaves the machine for the configured provider (OrcaRouter or Kimi Code) and its model infrastructure. The model's output is not trusted: the person selects, and the send is checked by AIHawk.
 
 ## Before you send
 
-- **It goes out in your name, unread.** Where your resume says nothing, the model writes "Please see my attached CV", picks the closest option or a plausible number, and ticks the boxes the form requires, the right to work included. You answer for all of it, and some sites do not allow this.
+- **It goes out in your name after the batch's one yes.** Unknown required answers are supposed to stop the form rather than be invented, including salary and right to work. This is a model instruction, not a deterministic check of every value; review the first run carefully. Some sites do not allow automated submission.
 - **Nothing checks the model in the browser.** It could send early or half filled: [SECURITY.md](SECURITY.md).
-- **Your data.** Your CV and the pages go to OrcaRouter and its providers. The rest stays in `~/.aihawk`.
+- **Your data.** Your CV and the pages go to the configured provider (OrcaRouter or Kimi Code) and its model infrastructure. The rest stays in the configured AIHawk workspace.
 - **Downloads.** About 0.7 GB of jobs at the first start (the last 15 days; the whole database, 60 days, is about 2 GB) and a browser of about 430 MB (the first application brings it).
 - **The job data is not ours.** Some sources state no licence, and one asks not to be republished: [every source](docs/data-sources.md).

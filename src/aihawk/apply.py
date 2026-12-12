@@ -167,9 +167,8 @@ FINISH_TOOL = {
                     "enum": ["none", *BLOCKED_BY],
                     "description": "none when ready. When blocked, what stopped you: captcha (a puzzle or image challenge), "
                     "login (an account you cannot make or sign in to), closed (the posting is closed or gone), broken_page "
-                    "(the page does not work), missing_info (a required identifying number, code or street address, a third "
-                    "person's details, or a qualification, licence, clearance or past employer that neither the CV nor the answers "
-                    "give: anything else is worked out, never this), other.",
+                    "(the page does not work), missing_info (any required answer or exact list choice that neither the CV nor "
+                    "the answers give), other.",
                 },
                 "missing": {
                     "type": "string",
@@ -196,22 +195,16 @@ FINISH_TOOL = {
 SYSTEM = """\
 You fill in one job application form in a browser, for the candidate, from the CV and answers given to you.
 
-- Fill every required field from the CV and the answers, and work out what they imply: years of experience, level,
-  languages, where the candidate can work. Employers, titles, dates and degrees come from the CV as written.
-- Where they say nothing, give the most plausible answer for this candidate, in the form's language, and do not stop for
-  it: the closest list option; a salary that fits the role, seniority and country, or the form's "negotiable" or range
-  option; one month's notice or as soon as possible for notice, start and interview dates; yes to relocating or
-  travelling; the company's careers site as how they heard of the job; a short cover letter from the CV and the
-  posting; city and country from the CV, the city's main postal code; "prefer not to say" for pronouns or a title;
-  otherwise "Please see my attached CV". Leave optional fields empty.
-- Only three things are never guessed, and a required field asking for one ends the form: call finish_form with status
-  blocked, blocked_by missing_info, and name the field. An identifying number, code or street address (national ID, tax
-  code, passport, licence or certificate number); a third person's details (a reference's name or contact); a
-  qualification, licence, clearance or past employer they do not claim. A yes or no about those, or whether they worked
-  for this company, is yes only where the texts say so, else no, and stops nothing.
-- Tick the boxes the form requires.
-- Decline optional demographic questions (gender, ethnicity, disability, veteran status) with the form's "prefer not
-  to say" option unless the answers text gives an answer.
+- Fill required fields only from facts stated in the CV and the answers. Arithmetic directly supported by stated dates is
+  allowed; new facts, preferences and legal conclusions are not. Employers, titles, dates and degrees come from the CV as written.
+  A literal "-" supplied as an answer is an explicit value, not missing information: enter it exactly for that question.
+- Where the CV and answers say nothing, leave the optional field empty. A required field with no stated answer ends the
+  form: call finish_form with status blocked, blocked_by missing_info, and name the field. Never substitute "Please see
+  my attached CV", a plausible salary or date, an assumed yes or no, a postal code, a cover letter, or another guess.
+- Choose a list option only when its meaning matches an answer stated in the CV or answers. Never take the closest,
+  first, default or "prefer not to say" option as a fallback. If no option matches the stated answer, report missing_info.
+- Tick a required box only when the CV or answers explicitly support its statement or consent. Otherwise report missing_info.
+- Answer optional demographic questions only where the answers text gives an answer; otherwise leave them empty.
 - Upload the CV file at the path given to you to the resume field. Read the page with browser_snapshot before acting
   on it. A file input the page hides refuses the file, and the tool says so: give it instead to the button or label
   that opens the chooser, which is often `[aria-labelledby="<the input's label id>"] button`.
@@ -885,9 +878,8 @@ async def run_on_page(
             refused = True
             more = (
                 f"{brief}\n\nYou filled this form and clicked send, but the page's own validation refused it: {sent.invalid}. Fix those "
-                "fields, then call finish_form again. A field that asks for an identifying number, code or street address, a third person's "
-                "details, or a qualification, licence, clearance or past employer that the CV and the answers do not give ends the form "
-                "as blocked, with that field named; any other field is worked out."
+                "fields using only facts stated in the CV and answers, then call finish_form again. Any required field or exact list "
+                "choice they do not answer ends the form as blocked, with that field named; never invent an answer to pass validation."
             )
             note = "finish_form again"
         elif sent.next_step and sent.next_step[1] not in reached:
@@ -992,10 +984,10 @@ async def _open_browser(session: Browser, profile: Path) -> None:
         await asyncio.sleep(OPEN_RETRY_S)
 
 
-def server_parameters(upload_dir: Path, home: Path) -> StdioServerParameters:
+def server_parameters(upload_dir: Path, home: Path, key_env: str = KEY_ENV) -> StdioServerParameters:
     # The browser is given the environment without the model's key: nothing it does needs that key.
     environment = {
-        **{name: value for name, value in os.environ.items() if name != KEY_ENV},
+        **{name: value for name, value in os.environ.items() if name not in {KEY_ENV, key_env}},
         "INVISIBLE_MCP_HOST_MANAGED": "1",
         "INVISIBLE_MCP_UPLOAD_DIRS": str(upload_dir),
         "INVISIBLE_MCP_HOME": str(home),
@@ -1006,13 +998,13 @@ def server_parameters(upload_dir: Path, home: Path) -> StdioServerParameters:
 
 
 @asynccontextmanager
-async def _server(upload_dir: Path, home: Path) -> AsyncIterator[tuple[Browser, str]]:
+async def _server(upload_dir: Path, home: Path, key_env: str = KEY_ENV) -> AsyncIterator[tuple[Browser, str]]:
     """The browser server, started: a session on it, and the instructions it gives about driving a page."""
     home.mkdir(parents=True, exist_ok=True)
     try:
         # The server's own messages go to a file: on the person's terminal they would draw over the screen.
         with (home / "server.log").open("a", encoding="utf-8") as server_log:
-            async with stdio_client(server_parameters(upload_dir, home), errlog=server_log) as (read, write), ClientSession(read, write) as session:
+            async with stdio_client(server_parameters(upload_dir, home, key_env), errlog=server_log) as (read, write), ClientSession(read, write) as session:
                 started = await session.initialize()
                 yield _Patient(session), started.instructions or ""
     except ExceptionGroup as group:
@@ -1034,6 +1026,7 @@ async def apply_to_job(
     profile: Path,
     guidance: str = "",
     account: tuple[str, str] | None = None,
+    key_env: str = KEY_ENV,
 ) -> Outcome:
     """Open the browser on the person's profile, fill the job's form and send it: the person's selection and Enter came before."""
     # Without the profile: the application before this one closed the browser a moment ago, and its lock may not be gone yet. The
@@ -1041,7 +1034,8 @@ async def apply_to_job(
     if blockers := browser_blockers():
         return Outcome("blocked", blockers[0].words, reason=blockers[0].name)
     shot = data_dir / "proofs" / f"{safe_name(job.id)}.png"
-    async with _server(cv_file.parent, data_dir / "browser") as (session, page_rules):
+    server = _server(cv_file.parent, data_dir / "browser") if key_env == KEY_ENV else _server(cv_file.parent, data_dir / "browser", key_env)
+    async with server as (session, page_rules):
         listed = await session.list_tools()
         tools = [
             {"type": "function", "function": {"name": tool.name, "description": tool.description or tool.name, "parameters": tool.inputSchema}}

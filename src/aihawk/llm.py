@@ -1,4 +1,4 @@
-"""The one model gateway, OrcaRouter: OpenAI's chat API, the cost of its calls and how a failed call is told."""
+"""OpenAI-compatible model providers, token usage, optional OrcaRouter pricing and error reporting."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from openai import (
     RateLimitError,
 )
 
-from aihawk.config import DEFAULT_BASE_URL, KEY_ENV, KEY_URL, Config, ConfigError
+from aihawk.config import Config, ConfigError
 
 # The SDK's own default is ten minutes a try, and a model that hangs would hold a request that long.
 TIMEOUT = 180.0
@@ -279,12 +279,22 @@ def explain(error: Exception, step: str = "press → to go on.") -> str:
     return "Something went wrong. Try again in a moment."
 
 
+def client_for(config: Config, key: str, max_retries: int = 5, timeout: float = TIMEOUT) -> AsyncOpenAI:
+    """An OpenAI-compatible client whose User-Agent names the actual tool, as Kimi Code requires."""
+    return AsyncOpenAI(
+        base_url=config.base_url,
+        api_key=key,
+        max_retries=max_retries,
+        timeout=timeout,
+        default_headers={"User-Agent": "AIHawk/1.0 (https://github.com/oalpar/Jobs_Applier_AI_Agent)"},
+    )
+
+
 def make_client(config: Config) -> AsyncOpenAI:
     key = config.api_key()
     if not key:
-        raise ConfigError(f"no model key: set {KEY_ENV} (create one at {KEY_URL})")
-    # The SDK retries 429s and 5xx itself and honours Retry-After, which is all OrcaRouter sends about its limits.
-    return AsyncOpenAI(base_url=DEFAULT_BASE_URL, api_key=key, max_retries=5, timeout=TIMEOUT)
+        raise ConfigError(f"no model key: set {config.key_env} (create one at {config.key_url})")
+    return client_for(config, key)
 
 
 async def structured(client: AsyncOpenAI, model: str, system: str, user: str, name: str, schema: dict[str, Any]) -> dict[str, Any]:

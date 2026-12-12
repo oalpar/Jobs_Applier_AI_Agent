@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -94,7 +95,25 @@ class Config:
     model: str = DEFAULT_MODEL
     quick_model: str = DEFAULT_QUICK_MODEL
     decision_model: str = DEFAULT_DECISION_MODEL
+    base_url: str = DEFAULT_BASE_URL
+    key_env: str = KEY_ENV
+    key_url: str = KEY_URL
     filters: Filters = field(default_factory=Filters)
+
+    @property
+    def orcarouter(self) -> bool:
+        return (urlsplit(self.base_url).hostname or "").lower() == urlsplit(DEFAULT_BASE_URL).hostname
+
+    @property
+    def provider_name(self) -> str:
+        if self.orcarouter:
+            return "OrcaRouter"
+        host = (urlsplit(self.base_url).hostname or "").lower()
+        if host in {"api.kimi.ai", "api.kimi.com"}:
+            return "Kimi Code"
+        if host in {"api.moonshot.ai", "api.moonshot.cn"}:
+            return "Kimi Open Platform"
+        return "AI service"
 
     @property
     def cv(self) -> Path:
@@ -124,13 +143,13 @@ class Config:
 
     def api_key(self) -> str:
         """The model's key: from the environment, or the one the person typed in."""
-        from_environment = os.environ.get(KEY_ENV, "").strip()
+        from_environment = os.environ.get(self.key_env, "").strip()
         if from_environment:
             return from_environment
         return self.key_file.read_text(encoding="utf-8-sig").strip() if self.key_file.is_file() else ""
 
     def key_from_environment(self) -> bool:
-        return bool(os.environ.get(KEY_ENV, "").strip())
+        return bool(os.environ.get(self.key_env, "").strip())
 
     def save_key(self, key: str) -> None:
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -254,6 +273,9 @@ def load_config(workspace: Path) -> Config:
         model=str(raw.get("model") or DEFAULT_MODEL),
         quick_model=str(raw.get("quick_model") or DEFAULT_QUICK_MODEL),
         decision_model=str(raw.get("decision_model") or DEFAULT_DECISION_MODEL),
+        base_url=_text(raw.get("base_url", DEFAULT_BASE_URL), "base_url").rstrip("/"),
+        key_env=_text(raw.get("key_env", KEY_ENV), "key_env"),
+        key_url=_text(raw.get("key_url", KEY_URL), "key_url"),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),

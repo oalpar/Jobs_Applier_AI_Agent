@@ -32,7 +32,7 @@ same list:
   name was called in its last twenty calls. Tool names only, the browser's own: never an argument, selector, value, answer,
   address or anything a page said.
 
-The owner's decisions: it cannot be turned off (2026-11-11), and this list is kept here, not in the README (2026-11-12).
+This fork allows telemetry to be disabled with AIHAWK_DISABLE_TELEMETRY. The event list is kept here, not in the README.
 A dry run is not counted. The project
 key is PostHog's write-only key, made to be public: it can send events and read nothing.
 """
@@ -57,9 +57,9 @@ from aihawk._build import BUILD
 from aihawk.config import DEFAULT_BASE_URL, dry_run
 
 PROJECT_KEY = "phc_pfK4un6Vf6wppby8tpzexsWcVmwXBUHFZpbUSciZqkag"
+DISABLE_ENV = "AIHAWK_DISABLE_TELEMETRY"
 CAPTURE = "https://us.i.posthog.com/i/v0/e/"
 INSTALL_ID = "install_id"
-GATEWAY = urlsplit(DEFAULT_BASE_URL).hostname
 
 # Every event and the properties it carries, besides the version and the operating system that all of them carry. The
 # dashboard and the counters read only these, and a test holds every call in the code to them.
@@ -166,17 +166,17 @@ def install_id(data_dir: Path) -> str:
 class Telemetry:
     """The events of one run of AIHawk, and how far its start came: where people stop before their first search."""
 
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path, base_url: str = DEFAULT_BASE_URL) -> None:
         self.data_dir = data_dir
+        self.gateway = urlsplit(base_url).hostname
         self.opened = time.monotonic()
         self.last_step = "opened"
         self.searched = False
         self._id: str | None = None
 
     def track(self, event: str, **properties: Any) -> None:
-        """One event, sent in the background: AIHawk never waits for it. Not a daemon thread, so quitting right after an
-        application still sends it, within the request's timeout. A dry run sends nothing."""
-        if dry_run():
+        """One event, sent in the background unless disabled or this is a dry run."""
+        if dry_run() or os.environ.get(DISABLE_ENV, "").strip():
             return
         if self._id is None:
             self._id = install_id(self.data_dir)
@@ -226,7 +226,7 @@ class Telemetry:
         where = stuck or {}
         self.track(
             "application", outcome=outcome, reason=reason, site=plugin or vendor_of(host), plugin=plugin is not None,
-            forms_model=forms_model, scoring_model=scoring_model, gateway=GATEWAY, steps=steps, seconds=seconds,
+            forms_model=forms_model, scoring_model=scoring_model, gateway=self.gateway, steps=steps, seconds=seconds,
             models=sorted(tokens), input_tokens=sum(taken for taken, _, _ in tokens.values()),
             output_tokens=sum(given for _, given, _ in tokens.values()),
             cached_tokens=sum(cached for _, _, cached in tokens.values()),

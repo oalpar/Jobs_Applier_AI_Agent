@@ -8,12 +8,14 @@ import json
 import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from openai import APIStatusError, AsyncOpenAI
 
 from aihawk import errors
+from aihawk.config import DEFAULT_BASE_URL
 from aihawk.database import Job
-from aihawk.llm import account_problem, not_answering, refused
+from aihawk.llm import account_problem, not_answering, refused, structured
 
 DESCRIPTION_CHARS = 24000
 DECISION_ENDPOINT = "/systemone"
@@ -32,6 +34,10 @@ class NotJudged:
 
 NOT_JUDGED = NotJudged()
 Value = float | None | NotJudged
+
+SCORING_SYSTEM = """Evaluate whether each posting fits the candidate's goals, experience, level, and location.
+Return one certainty from 0 to 1 for every posting: 0 means certainly unsuitable, 1 means certainly suitable.
+Use only the candidate CV and posting text. Do not invent missing qualifications or work authorization."""
 
 
 class NotAnswering(Exception):
@@ -88,7 +94,11 @@ async def _read(client: AsyncOpenAI, model: str, cv: str, jobs: list[Job], asked
     answer leaves its postings not judged. Any other failure ends the request at once, without a split: its postings have no
     verdict, and `why` says why."""
     try:
-        reply = await client.post(DECISION_ENDPOINT, body=request_body(model, cv, jobs, asked), cast_to=dict)
+        body = request_body(model, cv, jobs, asked)
+        if _orcarouter(client):
+            reply = await client.post(DECISION_ENDPOINT, body=body, cast_to=dict)
+        else:
+            reply = await structured(client, model, SCORING_SYSTEM, json.dumps(body, ensure_ascii=False), "job_fit", _schema(jobs))
     except Exception as error:
         # A refused key, or an account with no credit, fails every request alike: splitting would only ask again, so it is raised
         # for the screen, and no posting is set aside for it.
@@ -106,6 +116,34 @@ async def _read(client: AsyncOpenAI, model: str, cv: str, jobs: list[Job], asked
     if any(value is None for value in values):
         why("The AI service left some out.")
     return values
+
+
+def _orcarouter(client: AsyncOpenAI) -> bool:
+    base_url = getattr(client, "base_url", None)
+    return not base_url or (urlsplit(str(base_url)).hostname or "").lower() == urlsplit(DEFAULT_BASE_URL).hostname
+
+
+def _schema(jobs: list[Job]) -> dict[str, Any]:
+    names = [f"{_name(index)}_fit" for index in range(len(jobs))]
+    verdict = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["noul"],
+        "properties": {"noul": {"type": "number", "minimum": 0, "maximum": 1}},
+    }
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["answers"],
+        "properties": {
+            "answers": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": names,
+                "properties": {name: verdict for name in names},
+            }
+        },
+    }
 
 
 def request_body(model: str, cv: str, jobs: list[Job], asked: str) -> dict[str, Any]:

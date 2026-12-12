@@ -20,7 +20,7 @@ from textual.widgets import DataTable, Footer, Input, Static
 
 from aihawk import errors
 from aihawk.apply import MAILBOXES, Outcome, mail_provider, why_not_sent
-from aihawk.config import KEY_ENV, KEY_URL, ConfigError
+from aihawk.config import KEY_URL, ConfigError
 from aihawk.database import DatabaseError
 from aihawk.library import LibraryError, Stopped
 from aihawk.llm import account_problem, error_name, explain, not_answering, refused
@@ -206,7 +206,7 @@ class AIHawk(App[None]):
             yield Static("AIHawk", id="heading", markup=False)
             yield Static("", id="count", markup=False)
         yield Pages(id="jobs", cursor_type="row", zebra_stripes=True)
-        yield Static(NO_KEY, id="no-key", markup=False)
+        yield Static(NO_KEY if self.session.config.orcarouter else f"AIHawk needs a {self.session.config.provider_name} key to start. Press k to add it.", id="no-key", markup=False)
         # min_width=1: RichLog wraps at 78 columns by default, under its own scrollbar, so the last words were hidden.
         yield Said(id="log", wrap=True, min_width=1, markup=False)
         yield Footer()
@@ -395,7 +395,7 @@ class AIHawk(App[None]):
             self.say(f"{error}{self.resume_next()}")
         except Exception as error:  # noqa: BLE001  The screen stays up and says what went wrong, instead of a traceback over it.
             self.start_failed(error)
-            if isinstance(error, RateLimitError) and error is self.reported and self.remembered and await self.free_plan_told():
+            if self.session.config.orcarouter and isinstance(error, RateLimitError) and error is self.reported and self.remembered and await self.free_plan_told():
                 # The same file, read again as r would after the person gave it: the start is made anew.
                 self.resume = self.remembered
                 self.start()
@@ -412,7 +412,7 @@ class AIHawk(App[None]):
         resume again once the person has added credit, Esc leaves the line that says r does it."""
         telemetry = self.session.telemetry
         telemetry.step("free_plan_told")
-        again = await self.push_screen_wait(Confirm(FREE_PLAN_QUESTION, FREE_PLAN_HINT, link=KEY_URL))
+        again = await self.push_screen_wait(Confirm(FREE_PLAN_QUESTION, FREE_PLAN_HINT, link=self.session.config.key_url))
         telemetry.step("free_plan_retry" if again else "free_plan_later")
         return again
 
@@ -436,10 +436,14 @@ class AIHawk(App[None]):
         if self.key_problem:
             choice = "have"
         else:
-            choice = await self.push_screen_wait(Choice(KEY_CHOICE_QUESTION, KEY_CHOICE_BODY, KEY_CHOICES, KEY_CHOICE_HINT, KEY_CHOICE_ADDRESS))
+            config = self.session.config
+            question = KEY_CHOICE_QUESTION if config.orcarouter else f"AIHawk needs a {config.provider_name} key"
+            body = KEY_CHOICE_BODY if config.orcarouter else f"{config.provider_name} reads your resume and fills the forms. Use the API key for your existing provider account."
+            address = KEY_CHOICE_ADDRESS if config.orcarouter else f"Provider page: {config.key_url}"
+            choice = await self.push_screen_wait(Choice(question, body, KEY_CHOICES, KEY_CHOICE_HINT, address))
             if choice == "open":
                 telemetry.step("key_page_opened")
-                webbrowser.open(KEY_URL)
+                webbrowser.open(config.key_url)
         key = await self.take_key() if choice in ("open", "have") else None
         if not key:
             telemetry.step("key_missing")
@@ -472,7 +476,7 @@ class AIHawk(App[None]):
             return
         telemetry.step("no_credit_asked")
         question = NO_CREDIT_QUESTION
-        while await self.push_screen_wait(Confirm(question, NO_CREDIT_HINT, link=KEY_URL)):
+        while await self.push_screen_wait(Confirm(question, NO_CREDIT_HINT, link=self.session.config.key_url)):
             self.say("Looking for the credit…", again=True)
             if not await self.session.has_no_credit(key):
                 telemetry.step("credit_added")
@@ -492,7 +496,7 @@ class AIHawk(App[None]):
             self.say("Checking the key…", again=True)
             if await self.session.key_accepted(key):
                 return key
-            self.key_problem = KEY_REFUSED
+            self.key_problem = KEY_REFUSED if self.session.config.orcarouter else f"{self.session.config.provider_name} did not accept that key. Check it and paste it again."
 
     async def read_resume(self) -> bool:
         """The resume given on the command line or asked for, until it is a file, and read; False when the person has none for now."""
@@ -534,7 +538,11 @@ class AIHawk(App[None]):
 
     async def key_prompt(self) -> str | None:
         problem, self.key_problem = self.key_problem, ""
-        return await self.push_screen_wait(TextPrompt(KEY_QUESTION, placeholder="sk-orca-...", password=True, hint=KEY_HINT, problem=problem, link=KEY_URL))
+        config = self.session.config
+        if config.orcarouter:
+            return await self.push_screen_wait(TextPrompt(KEY_QUESTION, placeholder="sk-orca-...", password=True, hint=KEY_HINT, problem=problem, link=config.key_url))
+        hint = f"Get a key at {config.key_url}\nCtrl+O opens it · It stays on this computer\nEnter saves · Esc later"
+        return await self.push_screen_wait(TextPrompt(f"Paste your {config.provider_name} key", placeholder="sk-...", password=True, hint=hint, problem=problem, link=config.key_url))
 
     async def resume_prompt(self) -> Path | None:
         """The file the person names, as a path; None when they name none."""
@@ -858,7 +866,7 @@ class AIHawk(App[None]):
             ("resume", "Resume", (self.session.resume_name() or "loaded") if config.cv.is_file() else "none yet"),
             ("answers", "Your answers", str(len(self.own_answers()))),
             ("mail", "Your mail", self.mail_words()),
-            ("key", "OrcaRouter key", "saved" if config.api_key() else "none yet"),
+            ("key", f"{config.provider_name} key", "saved" if config.api_key() else "none yet"),
             # The models are not here: a person does not choose one, and aihawk.yaml still changes them.
             ("folder", "Your files", str(config.workspace)),
         ]
@@ -993,7 +1001,7 @@ class AIHawk(App[None]):
     async def change_key(self) -> None:
         config = self.session.config
         if config.key_from_environment():
-            self.say(f"The key comes from the {KEY_ENV} variable, which wins over one typed here.")
+            self.say(f"The key comes from the {config.key_env} variable, which wins over one typed here.")
             return
         key = await self.take_key()
         if key:
